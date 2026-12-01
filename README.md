@@ -3,7 +3,7 @@
 아이와 야외 일정을 잡을 때, 몇 시간 전 예보까지 믿을 수 있을까?
 기상청 단기예보와 실제 관측(ASOS)을 비교해 리드타임별 예보 신뢰도를 검증하는 데이터 파이프라인.
 
-> 상태: 🚧 구축 중 — 예보 자동 수집 운영 중 (2026-11-16 02:15 KST 시작) · S3 → PostgreSQL Raw 적재 (2026-11-18) · Raw DQ 검사·대사 (2026-11-24)
+> 상태: 🚧 구축 중 — 예보 자동 수집 운영 중 (2026-11-16 02:15 KST 시작) · S3 → PostgreSQL Raw 적재 (2026-11-18) · Raw DQ 검사·대사 (2026-11-24) · ASOS 관측 수집·적재 (2026-12-02)
 
 ## 예보 자동 수집
 
@@ -70,7 +70,7 @@ ensure_tables → find_pending → load_files → dq_checks → report
 
 ## DQ 검사·대사
 
-규칙 1개 = SQL 파일 1개 (`dags/sql/dq/`). 각 쿼리는 **위반한 행만 반환**하고, 0행이면 pass. 결과는 실행마다 `dq.check_result`에 누적한다 (규칙별 위반 건수와 사례 최대 5개).
+규칙 1개 = SQL 파일 1개 (`dags/sql/dq/`). 각 쿼리는 **위반한 행만 반환**하고, 0행이면 pass. 결과는 실행마다 `dq.check_result`에 누적한다 (규칙별 위반 건수와 사례 최대 5개). 현재 예보 데이터에 적용.
 
 ### 규칙
 | 규칙 | 검사 | 관점 | severity |
@@ -101,10 +101,43 @@ ensure_tables → find_pending → load_files → dq_checks → report
 ### 대응
 누락 회차는 자동으로 탐지하고, 재수집은 수동으로 한다. 기준과 절차는 [docs/runbook.md](docs/runbook.md).
 
+## 관측 수집·적재 (ASOS)
+
+API → Airflow → S3 → PostgreSQL `raw` 스키마
+
+예보는 지난 발표를 다시 받을 수 없어서 클라우드에서 항상 수집하지만, ASOS 시간자료는 지난 날짜를 조회할 수 있다. 그래서 관측은 별도 클라우드 리소스 없이 로컬 Airflow가 수집한다. 원본은 예보와 같이 S3에 남긴다.
+
+| 항목 | 내용 |
+|---|---|
+| DAG | `load_raw_asos` — 하루 1회 |
+| 수집 범위 | 2026-11-15 ~ 어제 중 수집에 성공한 매니페스트가 없는 날짜 |
+| Raw 저장 | `raw/asos_hourly/obs_date=YYYYMMDD/stn=108.json` (관측일 × 관측소, 24행) |
+| 테이블 | `raw.asos_hourly` (관측소, 시각, 강수량, 기온과 각 품질 플래그), `raw.asos_load_log` |
+
+```
+ensure_tables → collect_missing → find_pending → load_files → report
+```
+
+### 설계 포인트
+- **하루 = 24행:** 24행이 아니면 실패로 보고 저장하지 않음. 너무 이른 시각에 전날 데이터를 받으면 일부 시각만 올 수 있기 때문
+- **실패한 날짜는 자동 재수집:** 예보와 달리 소급이 가능하므로, 다음 실행이 수집에 실패한 날짜를 다시 받음
+- **재수집과 재적재를 한 파라미터로:** `recollect_from`·`recollect_to`를 주면 그 기간을 다시 받고 다시 적재함
+- **빈 값과 키 없음을 구분:** 응답의 빈 값(`""`)은 그대로, 행에 키 자체가 없으면 NULL로 저장 (비 온 행은 일부 품질 플래그 키가 없음)
+
+### 검증 결과 (2026-12-02)
+| 확인 | 결과 |
+|---|---|
+| 수집 | 16일(11/15~11/30) × 4관측소 = 64파일 |
+| 실패 날짜 재수집 | 첫 실행이 오류로 전부 실패 → 다음 실행이 같은 날짜를 자동으로 다시 수집 |
+| 대사 | `raw.asos_load_log` 적재 건수 합계 = `raw.asos_hourly` 행 수 = 1,536 |
+| 실패 표시 | 적재 오류 시 `report`가 실행을 실패로 표시함을 확인 |
+
 ## 현재 한계
-- 재수집은 수동. 단기예보 API가 지난 발표를 얼마나 보관하는지 확인하지 못함
-- 적재 실패(`source_missing`)로 실행이 실패 표시되는 경로는 실제 실패 상황으로 확인하지 못함 (DQ 실패 경로로는 확인)
+- 예보 재수집은 수동. 단기예보 API가 지난 발표를 얼마나 보관하는지 확인하지 못함
+- 예보 DAG에서 수집 실패(`source_missing`)로 실행이 실패 표시되는 경로는 실제 상황으로 확인하지 못함 (같은 구조의 관측 DAG와 예보 DQ 실패 경로로는 확인)
 - `fetch_delay`는 수집이 늦었는지만 본다. 기상청 API가 발표 후 몇 분 뒤 데이터를 제공하는지는 확인하지 못함
+- ASOS 강수량(`rn`)이 1시간 강수량인지, `0.0`이 무엇을 뜻하는지 아직 확인하지 못함
+- 관측 데이터에는 아직 DQ 규칙이 없음 (적재 시점의 건수 대사만 적용)
 
 ## 로컬 실행
 ```bash
@@ -119,7 +152,8 @@ collector/
   fetch_forecast.py      # 단기예보 API 호출 (로컬 실행 겸용)
   lambda_function.py     # Lambda 진입점: 관측소 4곳 수집, Raw·매니페스트 저장
 dags/
-  load_raw_forecast.py   # S3 → PostgreSQL Raw 적재 + DQ 검사
+  load_raw_forecast.py   # 예보: S3 → PostgreSQL Raw 적재 + DQ 검사
+  load_raw_asos.py       # 관측: API → S3 → PostgreSQL Raw 적재
   smoke_test.py          # 환경 확인용
   sql/
     create_raw.sql       # raw 스키마 DDL
