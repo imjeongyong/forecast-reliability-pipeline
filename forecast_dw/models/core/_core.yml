@@ -1,0 +1,46 @@
+version: 2
+
+models:
+  - name: core_forecast_hourly
+    columns:
+      - name: stn_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stations')
+                field: stn_id
+      - name: issued_at
+        data_tests: [not_null]
+      - name: target_at
+        data_tests: [not_null]
+      - name: pcp_mm
+        data_tests: [not_null]
+      - name: pty
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1, 2, 3, 4]
+                quote: false
+
+  - name: core_obs_3h
+    columns:
+      - name: stn_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stations')
+                field: stn_id
+      - name: window_end
+        data_tests: [not_null]
+      - name: rn_mm
+        data_tests: [not_null]
+
+  - name: core_forecast_3h
+    columns:
+      - name: lead_hours
+        data_tests: [not_null]
+      - name: pcp_sum_mm
+        data_tests: [not_null]
