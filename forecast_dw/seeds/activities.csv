@@ -1,0 +1,6 @@
+activity_id,activity_type,duration_h,start_hour
+park_09,park_3h,3,9
+park_12,park_3h,3,12
+park_15,park_3h,3,15
+outing_09,outing_6h,6,9
+outing_12,outing_6h,6,12
