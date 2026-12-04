@@ -11,6 +11,9 @@
 [변환 · 로컬] dbt: raw → core (정규화·3시간 창) → mart (적중률)
 ```
 
+## 기술 스택
+**수집** AWS EventBridge Scheduler · Lambda · S3 · SNS · IAM — **적재** Python 3.12 · Airflow 3.3.2 (LocalExecutor) · PostgreSQL 16 — **변환** dbt Core 1.12.7 · dbt-postgres 1.11.0 — **실행** Docker Compose
+
 ## 분석 결과
 
 ### 질문과 판정 방법
@@ -248,6 +251,8 @@ cp .env.example .env        # 값 채우기 (API 키, 버킷, Fernet 키, JWT �
 docker compose up -d
 # http://localhost:8080
 ```
+
+- AWS 자격증명은 호스트의 `~/.aws`(Windows는 `%USERPROFILE%\.aws`)를 컨테이너에 읽기 전용으로 마운트하고 `AWS_PROFILE=frp` 프로필을 씁니다. 해당 프로필이 없으면 `~/.aws/config`에 추가하세요.
 
 ```bash
 # dbt — ~/.dbt/profiles.yml 에 dw 접속 정보 (host localhost, port 5433, dbname dw, schema core)
