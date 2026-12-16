@@ -4,17 +4,37 @@
 기상청 단기예보와 실제 관측(ASOS)을 비교해 리드타임별 예보 신뢰도를 검증하는 데이터 파이프라인.
 
 > 상태: 1차 완성 (2026-12-03) — 예보 자동 수집 운영 중 (2026-11-16 02:15 KST 시작) · S3 → PostgreSQL Raw 적재 · Raw DQ 검사·대사 · ASOS 관측 수집·적재 · dbt Core·Mart · 분석 결과
+>
+> 2차 확장 (2026-12-15): 과거 예보·관측 1년치 소급 수집(91지점) · Databricks Bronze·Silver·Gold · 리드타임·예보 흐름·계절·지점별 신뢰도 → [docs/databricks.md](docs/databricks.md)
 
 ```
 [수집 · AWS]  EventBridge Scheduler → Lambda → S3 (raw/, manifest/)
 [적재 · 로컬] Airflow: S3 → PostgreSQL raw → 대사·DQ        / ASOS API → S3 → raw
 [변환 · 로컬] dbt: raw → core (정규화·3시간 창) → mart (적중률)
+[분석 · Databricks] 1년치 소급 수집(로컬) → 볼륨 → Bronze → Silver → Gold (PySpark · Delta Lake)
 ```
 
 ## 기술 스택
-**수집** AWS EventBridge Scheduler · Lambda · S3 · SNS · IAM — **적재** Python 3.12 · Airflow 3.3.2 (LocalExecutor) · PostgreSQL 16 — **변환** dbt Core 1.12.7 · dbt-postgres 1.11.0 — **실행** Docker Compose
+**수집** AWS EventBridge Scheduler · Lambda · S3 · SNS · IAM — **적재** Python 3.12 · Airflow 3.3.2 (LocalExecutor) · PostgreSQL 16 — **변환** dbt Core 1.12.7 · dbt-postgres 1.11.0 — **실행** Docker Compose — **분석 확장** PySpark · Databricks Free Edition (Delta Lake · Unity Catalog · 서버리스)
 
-## 분석 결과
+## 2차 확장 요약 (1년 · 91지점)
+
+2025-12-01 ~ 2026-11-30 단기 육상예보(반나절 단위)와 ASOS 관측을 91개 지점에서 비교했다. 상세는 [docs/databricks.md](docs/databricks.md).
+
+| 판단 회차 | 적중률 (1 − FAR) | 포착률 (POD) |
+|---|---|---|
+| 3일 전 17시 | 0.629 | 0.644 |
+| 2일 전 17시 | 0.628 | 0.740 |
+| 1일 전 17시 | 0.611 | 0.832 |
+| 당일 05시 | 0.613 | 0.824 |
+
+0.1mm 기준, 91지점 합산. 평소 반나절에 비가 온 비율은 17.4%.
+
+- 비 예보의 적중률은 리드타임과 거의 무관(약 62%)하고, 날짜가 가까워질수록 포착률만 오른다
+- 3일 전부터 계속 비 예보였다면 69%, 1일 전에 새로 생긴 비 예보는 45%가 실제 비였다
+- 여름 · 내륙은 비 예보를 넉넉하게 내서 헛예보가 많고, 봄 · 해안은 적중률이 70%를 넘는다
+
+## 1차 분석 결과 (17일 · 4지점, 3시간 창)
 
 ### 질문과 판정 방법
 - **질문:** 예보를 몇 시간 전에 봐도 "비가 온다/안 온다"를 믿을 수 있나
@@ -235,7 +255,7 @@ SQL 테스트는 Raw DQ 규칙과 같은 방식이다. 위반한 행만 반환�
 | 테스트 | 21개 PASS |
 
 ## 현재 한계
-- **표본이 작다:** 분석 기간 2026-11-15 ~ 12-01(17일), 1mm 이상 비가 온 3시간 창 19개(지점 × 날짜 9건), 활동 시간(09~18시) 안은 10개. 같은 비를 여러 발표가 반복해서 예보하므로 표의 사례 수는 독립된 사건 수가 아니다. 결과는 경향으로만 본다
+- **표본이 작다:** 분석 기간 2026-11-15 ~ 12-01(17일), 1mm 이상 비가 온 3시간 창 19개(지점 × 날짜 9건), 활동 시간(09~18시) 안은 10개. 같은 비를 여러 발표가 반복해서 예보하므로 표의 사례 수는 독립된 사건 수가 아니다. 결과는 경향으로만 본다 → 2차에서 1년 · 91지점으로 확장 ([docs/databricks.md](docs/databricks.md))
 - **지점별 분석은 하지 않음:** 지점당 비 사례가 3~7건이라 4지점을 합산
 - ASOS `rn`을 3시간 누적으로 본 것은 데이터 패턴에 근거한 가정이다. 공식 문서로 확인하지 못함
 - 1시간 활동(놀이터·산책)은 관측 해상도 때문에 다루지 않음
@@ -244,6 +264,8 @@ SQL 테스트는 Raw DQ 규칙과 같은 방식이다. 위반한 행만 반환�
 - 예보 DAG에서 수집 실패(`source_missing`)로 실행이 실패 표시되는 경로는 실제 상황으로 확인하지 못함 (같은 구조의 관측 DAG와 예보 DQ 실패 경로로는 확인)
 - `fetch_delay`는 수집이 늦었는지만 본다. 기상청 API가 발표 후 몇 분 뒤 데이터를 제공하는지는 확인하지 못함
 - 관측 데이터에는 아직 DQ 규칙이 없음 (적재 시점의 건수 대사만 적용)
+
+2차 확장의 한계는 [docs/databricks.md](docs/databricks.md#한계)에 따로 정리했다.
 
 ## 로컬 실행
 ```bash
@@ -262,11 +284,18 @@ dbt seed
 dbt build
 ```
 
+2차(소급 수집 · Databricks) 실행 순서는 [docs/databricks.md](docs/databricks.md#실행).
+
 ## 구조
 ```
 collector/
   fetch_forecast.py      # 단기예보 API 호출 (로컬 실행 겸용)
   lambda_function.py     # Lambda 진입점: 관측소 4곳 수집, Raw·매니페스트 저장
+  backfill_fcst_land.py  # 2차: 단기 육상예보 1년치 소급 (구역당 1호출)
+  backfill_asos.py       # 2차: ASOS 시간자료 1년치 소급 (지점 × 월)
+  match_reg_stn.py       # 2차: 예보구역 ↔ 관측지점 짝
+  probe_*.py, check_*.py # 2차: API 한도 · 형식 실측 기록
+databricks/              # 2차: Bronze · Silver · Gold 노트북 (01 ~ 04)
 dags/
   load_raw_forecast.py   # 예보: S3 → PostgreSQL Raw 적재 + DQ 검사
   load_raw_asos.py       # 관측: API → S3 → PostgreSQL Raw 적재
@@ -287,4 +316,5 @@ docker-compose.yaml      # Airflow + PostgreSQL
 docs/
   stations.md            # 관측소 좌표와 격자
   runbook.md             # 운영 런북: 확인, 대응, 재수집, 재적재
-```
+  databricks.md          # 2차 확장 상세
+  reg_stn_map.csv        # 예보구역 ↔ 관측지점 91쌍
