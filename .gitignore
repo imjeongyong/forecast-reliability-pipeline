@@ -16,6 +16,7 @@ Thumbs.db
 
 # 로컬 수집 결과
 data/
+!service/data/
 
 # 배포 패키지
 dist/
