@@ -128,3 +128,51 @@ display(r1.orderBy("hit_pos").limit(10))
 
 # COMMAND ----------
 
+display(spark.table("workspace.forecast.gold_reliability_by_season"))
+
+# COMMAND ----------
+
+from pyspark.sql import functions as F
+
+g = spark.table("workspace.forecast.gold_fcst_obs")
+
+# 판단 회차 4개: 3·2·1일 전 17시 발표 + 당일 05시 발표
+judge = g.filter(
+    ((F.hour("tm_fc") == 17) & F.col("lead_days").between(1, 3)) |
+    ((F.hour("tm_fc") == 5) & (F.col("lead_days") == 0))
+)
+
+# 계절 (예보 대상 시각의 월 기준)
+m = F.month("tm_ef")
+season = (F.when(m.isin(3, 4, 5), "1_봄")
+           .when(m.isin(6, 7, 8), "2_여름")
+           .when(m.isin(9, 10, 11), "3_가을")
+           .otherwise("4_겨울"))
+
+fr  = F.col("fcst_rain").cast("int")   # 비 예보 (1/0)
+pos = F.col("rain_pos").cast("int")    # 0.1mm 이상 관측
+rec = F.col("rain_rec").cast("int")    # 0.0 기록 포함 관측
+
+cmp = (judge.withColumn("season", season)
+       .groupBy("season", "lead_days")
+       .agg(F.round(F.avg(pos), 3).alias("base_pos"),
+            F.round(F.avg(rec), 3).alias("base_rec"),
+            F.round(F.avg(F.when(fr == 1, pos)), 3).alias("hit_pos"),
+            F.round(F.avg(F.when(fr == 1, rec)), 3).alias("hit_rec"))
+       .withColumn("hit_gap", F.round(F.col("hit_rec") - F.col("hit_pos"), 3))
+       .orderBy("season", F.desc("lead_days")))
+
+display(cmp)
+
+# COMMAND ----------
+
+win = (judge.filter(F.month("tm_ef").isin(12, 1, 2))   # 겨울
+            .filter(F.col("prep") > 0)                  # 비·눈 예보만
+            .groupBy("prep")
+            .agg(F.count("*").alias("n"),
+                 F.round(F.avg(pos), 3).alias("hit_pos"),
+                 F.round(F.avg(rec), 3).alias("hit_rec"))
+            .withColumn("hit_gap", F.round(F.col("hit_rec") - F.col("hit_pos"), 3))
+            .orderBy("prep"))
+
+display(win)
