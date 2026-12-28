@@ -138,6 +138,8 @@ Databricks Free Edition (서버리스), Unity Catalog `workspace.forecast`, 노�
 | `02_bronze` | 원본을 Delta 테이블로 (`_source_file`, `_ingested_at` 추가) |
 | `03_silver` | 형 변환, 결측 정리, 반나절 묶음, 키 중복 · 발표 회차 누락 검사 |
 | `04_gold` | 예보 · 관측 조인, 신뢰도 4종 |
+| `05_serving` | 조회용 신뢰도 표 `serving_reliability` 생성 |
+| `06_mart` | 스타 스키마 마트 (디멘션 3 · 팩트 2), 기존 결과와 대조 |
 
 ### 설계 포인트
 - **Bronze는 받은 그대로, 단 개인정보는 처음부터 빼기:** 모든 값을 문자열로 두고 출처 파일 경로와 적재 시각만 붙임. 원천의 예보관 이름 · ID 칸은 분석에 필요 없어 Bronze에도 저장하지 않음
@@ -160,6 +162,41 @@ Databricks Free Edition (서버리스), Unity Catalog `workspace.forecast`, 노�
 | Gold 조인 | 91 × (8,760 − 57) = 791,973 (관측이 끝난 뒤를 겨냥한 구역당 57건 제외) | 일치 |
 | 흐름 표 | 네 경우 합 = 결과 1의 3일 전 반나절 수 65,793 | 일치 |
 
+## 마트 (스타 스키마)
+
+`gold_fcst_obs`는 예보 1건 옆에 관측을 붙인 표라서 관측 하나가 평균 약 12번 반복된다(791,973행 중 고유 관측 66,339건). 관측을 그대로 집계하면 부풀기 때문에, grain이 다른 예보와 관측을 두 팩트로 나누고 디멘션을 공유하게 했다.
+
+```mermaid
+erDiagram
+  dim_region ||--o{ fact_forecast : region_key
+  dim_date ||--o{ fact_forecast : issue_date_key
+  dim_date ||--o{ fact_forecast : target_date_key
+  dim_issue ||--o{ fact_forecast : issue_key
+  dim_region ||--o{ fact_observation : region_key
+  dim_date ||--o{ fact_observation : target_date_key
+```
+
+| 테이블 | 행 수 | grain |
+|---|---|---|
+| `fact_forecast` | 797,160 | 구역 × 발표시각 × 대상 반나절 |
+| `fact_observation` | 66,339 | 지점 × 반나절 (12시간이 모두 있는 것만) |
+| `dim_region` | 91 | 예보구역 ↔ 관측지점 1쌍, 권역 포함 |
+| `dim_date` | 396 | 날짜 1일 (계절 · 주말) |
+| `dim_issue` | 13 | 발표시각 × 며칠 전 |
+
+### 설계 포인트
+- **공유 디멘션:** 예보는 `reg_id`, 관측은 `stn`으로 키가 다르다. `dim_region` 한 행에 두 코드를 담아 같은 `region_key`로 비교한다
+- **역할 수행 디멘션:** `dim_date` 하나를 발표일과 대상일 두 역할로 쓴다
+- **판단 회차를 한 곳에 정의:** "3 · 2 · 1일 전 17시, 당일 05시" 조건을 `dim_issue.is_decision_point`에 두어 쿼리마다 반복하지 않는다
+- **두 팩트의 연결:** `region_key`, `target_date_key`, `target_half`로 조인한다. 관측이 이 세 컬럼에서 유일하므로 예보 행이 늘지 않는다. 단, 여러 발표 회차를 합쳐 관측을 집계하면 중복되므로 회차별로 집계한다
+
+### 검증 (2026-12-28)
+| 확인 | 결과 |
+|---|---|
+| `fact_forecast` 행 수 | 91 × 8,760 = 797,160 일치, 키 중복 0 |
+| `fact_observation` 행 수 | 66,339 일치, 키 중복 0, 비 온 비율 17.4% / 25.0% 일치 |
+| 결과 1 재현 | 판단 회차 4개의 반나절 수 · 비 예보 수 · 적중률 · 포착률(0.1mm 기준) 모두 일치 |
+
 ## 한계
 - **1년 표본:** 계절별 결과는 한 해의 표본이다
 - **지점별 흔들림:** 지점당 비 예보가 140~200건이라 지점 적중률은 약 ±8%p 흔들릴 수 있다. 큰 차이(거제 0.77 vs 백령도 0.48)만 해석하고 인접 순위는 해석하지 않는다
@@ -181,4 +218,4 @@ Databricks Free Edition (서버리스), Unity Catalog `workspace.forecast`, 노�
    CREATE VOLUME IF NOT EXISTS workspace.forecast.raw;
    ```
 3. `data/fcst_land`, `data/asos_hourly`를 zip으로 묶어 `docs/reg_stn_map.csv`와 함께 `raw` 볼륨에 업로드
-4. `databricks/` 노트북을 Import한 뒤 `01` → `04` 순서로 실행
+4. `databricks/` 노트북을 Import한 뒤 `01` → `06` 순서로 실행

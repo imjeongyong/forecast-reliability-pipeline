@@ -11,7 +11,7 @@
 [수집 · AWS]  EventBridge Scheduler → Lambda → S3 (raw/, manifest/)
 [적재 · 로컬] Airflow: S3 → PostgreSQL raw → 대사·DQ        / ASOS API → S3 → raw
 [변환 · 로컬] dbt: raw → core (정규화·3시간 창) → mart (적중률)
-[분석 · Databricks] 1년치 소급 수집(로컬) → 볼륨 → Bronze → Silver → Gold (PySpark · Delta Lake)
+[분석 · Databricks] 1년치 소급 수집(로컬) → 볼륨 → Bronze → Silver → Gold · 스타 스키마 마트 (PySpark · SQL · Delta Lake)
 ```
 
 ## 기술 스택
@@ -33,6 +33,7 @@
 - 비 예보의 적중률은 리드타임과 거의 무관(약 62%)하고, 날짜가 가까워질수록 포착률만 오른다
 - 3일 전부터 계속 비 예보였다면 69%, 1일 전에 새로 생긴 비 예보는 45%가 실제 비였다
 - 여름 · 내륙은 비 예보를 넉넉하게 내서 헛예보가 많고, 봄 · 해안은 적중률이 70%를 넘는다
+- 예보와 관측의 grain이 달라 팩트 2개로 나누고 지역 · 날짜 · 발표 회차 디멘션을 둔 스타 스키마로 재설계했다. 재설계 후에도 위 표의 수치가 그대로 재현됨을 확인했다 ([마트 설계](docs/databricks.md#마트-스타-스키마))
 
 ## 1차 분석 결과 (17일 · 4지점, 3시간 창)
 
@@ -295,7 +296,7 @@ collector/
   backfill_asos.py       # 2차: ASOS 시간자료 1년치 소급 (지점 × 월)
   match_reg_stn.py       # 2차: 예보구역 ↔ 관측지점 짝
   probe_*.py, check_*.py # 2차: API 한도 · 형식 실측 기록
-databricks/              # 2차: Bronze · Silver · Gold 노트북 (01 ~ 04)
+databricks/              # 2차: Bronze · Silver · Gold · 서빙 · 마트 노트북 (01 ~ 06)
 dags/
   load_raw_forecast.py   # 예보: S3 → PostgreSQL Raw 적재 + DQ 검사
   load_raw_asos.py       # 관측: API → S3 → PostgreSQL Raw 적재
